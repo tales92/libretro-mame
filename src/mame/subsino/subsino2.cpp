@@ -63,6 +63,9 @@ one of the edge connectors.
 Timings in the Z180-based and H8-based games consistently fail to meet 1-Wire specifications. In the case of the H8-based games,
 this likely has to do with CPU clocks and emulated cycle timings being both too fast. There may also be wait states programmed
 by the otherwise seemingly unnecessary internal ROMs.
+For the Z180-based games, a test ROM on a trsocean121s PCB runs 1.43 times (10/7) slower than here. It's because of DRAM refresh,
+which isn't emulated by the CPU core: it takes 3 cycles every 10 after reset, and the games never disable it. The length of a frame
+in CPU clocks is the same as here.
 
 ************************************************************************************************************/
 
@@ -99,9 +102,9 @@ public:
 		, m_leds(*this, "led%u", 0U)
 		, m_maincpu(*this, "maincpu")
 		, m_oki(*this, "oki")
-		, m_sound(*this, "ss9x04")
 		, m_ss9601(*this, "ss9601")
 		, m_screen(*this, "screen")
+		, m_sound(*this, "ss9x04")
 		, m_ticket(*this, "ticket")
 		, m_eeprom(*this, "eeprom")
 		, m_keyb(*this, "KEYB_%u", 0U)
@@ -112,7 +115,6 @@ public:
 	void xiaoao(machine_config &config) ATTR_COLD;
 	void saklove(machine_config &config) ATTR_COLD;
 	void mtrain(machine_config &config) ATTR_COLD;
-	void strain(machine_config &config) ATTR_COLD;
 	void tbonusal(machine_config &config) ATTR_COLD;
 	void humlan(machine_config &config) ATTR_COLD;
 	void skillgam(machine_config &config) ATTR_COLD;
@@ -125,13 +127,18 @@ public:
 	void jgaoshou(machine_config &config) ATTR_COLD;
 	void trea2000(machine_config &config) ATTR_COLD;
 
-	void init_strain() ATTR_COLD;
-
 protected:
 	virtual void machine_start() override ATTR_COLD;
 
+	void ss9602_tilesize_w(uint8_t data);
+
 	optional_device<ticket_dispenser_device> m_hopper;
 	output_finder<9> m_leds;
+
+	required_device<cpu_device> m_maincpu;
+	optional_device<okim6295_device> m_oki;
+	required_device<ss9601_device> m_ss9601;
+	required_device<screen_device> m_screen;
 
 private:
 	void dsw_mask_w(uint8_t data);
@@ -158,7 +165,6 @@ private:
 	void mtrain_output2_w(uint8_t data);
 	void mtrain_output3_w(uint8_t data);
 	void ss9602_scrollctrl_w(uint8_t data);
-	void ss9602_tilesize_w(uint8_t data);
 	void saklove_output0_w(uint8_t data);
 	void saklove_output1_w(uint8_t data);
 	void saklove_output2_w(uint8_t data);
@@ -178,7 +184,6 @@ private:
 	void mtrain_io(address_map &map) ATTR_COLD;
 	void mtrain_base_map(address_map &map) ATTR_COLD;
 	void mtrain_map(address_map &map) ATTR_COLD;
-	void strain_map(address_map &map) ATTR_COLD;
 	void tbonusal_map(address_map &map) ATTR_COLD;
 	void ramdac_map(address_map &map) ATTR_COLD;
 	void saklove_io(address_map &map) ATTR_COLD;
@@ -190,15 +195,27 @@ private:
 	uint8_t m_bishjan_sound;
 	uint8_t m_bishjan_input;
 
-	required_device<cpu_device> m_maincpu;
-	optional_device<okim6295_device> m_oki;
 	optional_device<ss9904_device> m_sound;
-	required_device<ss9601_device> m_ss9601;
-	required_device<screen_device> m_screen;
 	optional_device<ticket_dispenser_device> m_ticket;
 	required_device<ds2430a_device> m_eeprom;
 	optional_ioport_array<5> m_keyb;
 	optional_ioport_array<4> m_dsw;
+};
+
+class strain_state : public subsino2_state
+{
+public:
+	using subsino2_state::subsino2_state;
+
+	void strain(machine_config &config) ATTR_COLD;
+
+	void init_strain() ATTR_COLD;
+
+protected:
+	virtual void machine_reset() override ATTR_COLD;
+
+private:
+	void strain_map(address_map &map) ATTR_COLD;
 };
 
 class subsino2_meter_state : public subsino2_state
@@ -536,14 +553,11 @@ void subsino2_state::ss9602_scrollctrl_w(uint8_t data)
 
 void subsino2_state::ss9602_tilesize_w(uint8_t data)
 {
-	// boards with an SS9602: bit 0 = 8x32 tiles in layer 0
-	if (data & 0xfe)
-	{
+	// boards with an SS9602: 8x32 tiles in layer 0 (bit 0) and layer 1 (bit 1)
+	if (data & 0xfc)
 		logerror("%s: warning, unknown tilesize = %02x\n", machine().describe_context(), data);
-		popmessage("UNKNOWN TILESIZE %02X", data);
-	}
 
-	m_ss9601->tile_size_w(BIT(data, 0) ? 0x40 : 0x00);
+	m_ss9601->tile_size_w((BIT(data, 0) ? 0x40 : 0x00) | (BIT(data, 1) ? 0x04 : 0x00));
 }
 
 void subsino2_state::mtrain_base_map(address_map &map)
@@ -551,7 +565,7 @@ void subsino2_state::mtrain_base_map(address_map &map)
 	map(0x06000, 0x0d7ff).ram();
 	map(0x0d800, 0x0dfff).ram().share("nvram");   // battery
 
-	map(0x0e000, 0x0efff).w(m_ss9601, FUNC(ss9601_device::vram_banked_w));
+	map(0x0e000, 0x0efff).rw(m_ss9601, FUNC(ss9601_device::vram_banked_r), FUNC(ss9601_device::vram_banked_w));
 
 	map(0x0f100, 0x0f13f).w(m_ss9601, FUNC(ss9601_device::regs_w));
 
@@ -577,13 +591,13 @@ void subsino2_state::tbonusal_map(address_map &map)
 	map(0x0f166, 0x0f167).w("ymsnd", FUNC(ym3812_device::write));
 }
 
-void subsino2_state::strain_map(address_map &map) // until internal ROM is dumped
+void strain_state::strain_map(address_map &map) // until internal ROM is dumped
 {
 	map(0x06000, 0x0d7ff).rom().region("program", 0x8100);
 
 	map(0x0d800, 0x0dfff).ram().share("nvram");   // battery
 
-	map(0x0e000, 0x0efff).w(m_ss9601, FUNC(ss9601_device::vram_banked_w));
+	map(0x0e000, 0x0efff).rw(m_ss9601, FUNC(ss9601_device::vram_banked_r), FUNC(ss9601_device::vram_banked_w));
 
 	map(0x0f100, 0x0f13f).w(m_ss9601, FUNC(ss9601_device::regs_w));
 
@@ -593,7 +607,7 @@ void subsino2_state::strain_map(address_map &map) // until internal ROM is dumpe
 	map(0x0f161, 0x0f161).w("ramdac", FUNC(ramdac_device::pal_w));
 	map(0x0f162, 0x0f162).w("ramdac", FUNC(ramdac_device::mask_w));
 	map(0x0f164, 0x0f164).rw(m_oki, FUNC(okim6295_device::read), FUNC(okim6295_device::write));
-	map(0x0f168, 0x0f168).w(FUNC(subsino2_state::ss9602_tilesize_w));
+	map(0x0f168, 0x0f168).w(FUNC(strain_state::ss9602_tilesize_w));
 
 	map(0x10000, 0x180ff).rom().region("program", 0);
 }
@@ -2391,11 +2405,19 @@ void subsino2_state::mtrain(machine_config &config)
 	m_oki->add_route(ALL_OUTPUTS, "mono", 1.0);
 }
 
-void subsino2_state::strain(machine_config &config)
+void strain_state::machine_reset()
+{
+	subsino2_state::machine_reset();
+
+	// HACK: until the Z180 internal ROM is dumped. It should set up the layer 1 coordinate table, so disable it for now
+	m_ss9601->scroll_control_w(0x01);
+}
+
+void strain_state::strain(machine_config &config)
 {
 	mtrain(config);
 
-	m_maincpu->set_addrmap(AS_PROGRAM, &subsino2_state::strain_map);
+	m_maincpu->set_addrmap(AS_PROGRAM, &strain_state::strain_map);
 
 	// the title screen uses 240 lines, the rest of the game 224 (CRTC registers 0x08-0x0a)
 	m_screen->set_raw(XTAL(12'000'000), 774, 0, 512, 264, 0, 240);
@@ -2865,8 +2887,11 @@ ROM_START( queenbee107u )
 	ROM_LOAD( "27c020 u21.bin",         0x080000, 0x040000, CRC(6231e3f7) SHA1(e5c83b9d3c532388720ac512d10a62786b4970a1) )
 	ROM_FILL(                           0x0c0000, 0x040000, 0xff )
 
-	ROM_REGION( 0x200000, "ss9601", 0 ) // this PCB has a single surface mounted ROM, which hasn't been dumped.
-	ROM_LOAD( "gfx", 0x000000, 0x200000, NO_DUMP )
+	ROM_REGION( 0x200000, "ss9601", 0 ) // this PCB has a single surface mounted ROM, which hasn't been dumped. Using the ones from queenbn, which seem to match
+	ROM_LOAD32_BYTE( "gfx.u25", 0x00000, 0x80000, BAD_DUMP CRC(c1a5269f) SHA1(a99d5ecc404c3b5bbd69f6f6b6aa0d91df5f97b6) )
+	ROM_LOAD32_BYTE( "gfx.u26", 0x00002, 0x80000, BAD_DUMP CRC(11958b79) SHA1(b9e0df7cd31abd081df62df3805d9ad80d69b9f3) )
+	ROM_LOAD32_BYTE( "gfx.u27", 0x00001, 0x80000, BAD_DUMP CRC(56474613) SHA1(c26211d3c1a3e6eea4e097b4a4ea12743559a5ff) )
+	ROM_LOAD32_BYTE( "gfx.u28", 0x00003, 0x80000, BAD_DUMP CRC(860a85cd) SHA1(f54ac488b26b11e37cf990a0804d40a2df5cbb16) )
 
 	ROM_REGION( 0x80000, "ss9x04", 0 )
 	ROM_LOAD( "27c4001 u9.bin", 0x000000, 0x80000, CRC(c7cda990) SHA1(193144fe0c31fc8342bd44aa4899bf15f0bc399d) )
@@ -2881,16 +2906,14 @@ ROM_START( queenbeeb )
 	ROM_LOAD( "u21",                    0x080000, 0x040000, CRC(23e0ad8f) SHA1(d913ebd249c471ab36aabe515a8b36bb3590c1ca) )
 	ROM_FILL(                           0x0c0000, 0x040000, 0xff )
 
-	ROM_REGION( 0x200000, "ss9601", 0 ) // this PCB has a single surface mounted ROM, which hasn't been dumped.
-	ROM_LOAD( "gfx", 0x000000, 0x200000, NO_DUMP )
-	// following ROMs are taken from humlan for testing, it doesn't seem to be a case of just differently split ROMs.
-	// ROM_LOAD32_BYTE( "hlj__truemax_3_v402.u25", 0x000000, 0x80000, CRC(dfc8d795) SHA1(93e0fe271c7390596f73092720befe11d8354838) )
-	// ROM_LOAD32_BYTE( "hlj__truemax_4_v402.u26", 0x000002, 0x80000, CRC(31c774d6) SHA1(13fcdb42f5fd7d0cadd3fd7030037c21b7585f0f) )
-	// ROM_LOAD32_BYTE( "hlj__truemax_5_v402.u27", 0x000001, 0x80000, CRC(28e14be8) SHA1(778906427175ca50ad5b0a7c5978c36ed29ef994) )
-	// ROM_LOAD32_BYTE( "hlj__truemax_6_v402.u28", 0x000003, 0x80000, CRC(d1c7ae17) SHA1(3ddb8ad38eeb5ab0a944d7d26cfb890a4327ef2e) )
+	ROM_REGION( 0x200000, "ss9601", 0 ) // this PCB has a single surface mounted ROM, which hasn't been dumped. Using the ones from queenbn, which seem to match
+	ROM_LOAD32_BYTE( "gfx.u25", 0x00000, 0x80000, BAD_DUMP CRC(c1a5269f) SHA1(a99d5ecc404c3b5bbd69f6f6b6aa0d91df5f97b6) )
+	ROM_LOAD32_BYTE( "gfx.u26", 0x00002, 0x80000, BAD_DUMP CRC(11958b79) SHA1(b9e0df7cd31abd081df62df3805d9ad80d69b9f3) )
+	ROM_LOAD32_BYTE( "gfx.u27", 0x00001, 0x80000, BAD_DUMP CRC(56474613) SHA1(c26211d3c1a3e6eea4e097b4a4ea12743559a5ff) )
+	ROM_LOAD32_BYTE( "gfx.u28", 0x00003, 0x80000, BAD_DUMP CRC(860a85cd) SHA1(f54ac488b26b11e37cf990a0804d40a2df5cbb16) )
 
-	ROM_REGION( 0x40000, "ss9x04", 0 )
-	ROM_LOAD( "u9", 0x000000, 0x40000, NO_DUMP )
+	ROM_REGION( 0x80000, "ss9x04", 0 ) // not dumped. Using the ROM from queenbee107u, which seems to match
+	ROM_LOAD( "u9", 0x000000, 0x80000, BAD_DUMP CRC(c7cda990) SHA1(193144fe0c31fc8342bd44aa4899bf15f0bc399d) )
 
 	ROM_REGION( 0x28, "eeprom", 0 )
 	ROM_LOAD( "ds2430a.bin", 0x00, 0x28, CRC(b6d57e98) SHA1(6bbed2613c667369e74c417917c1c36d36f03739) BAD_DUMP ) // handcrafted to pass protection check
@@ -2906,8 +2929,8 @@ ROM_START( queenbeei )
 	ROM_REGION( 0x200000, "ss9601", 0 )
 	ROM_LOAD( "gfx", 0x000000, 0x200000, NO_DUMP )
 
-	ROM_REGION( 0x80000, "ss9x04", 0 )
-	ROM_LOAD( "u9", 0x000000, 0x80000, NO_DUMP )
+	ROM_REGION( 0x80000, "ss9x04", 0 ) // not dumped. Using the ROM from squeenb, which seems to match
+	ROM_LOAD( "u9", 0x000000, 0x80000, BAD_DUMP CRC(c7cda990) SHA1(193144fe0c31fc8342bd44aa4899bf15f0bc399d) )
 
 	ROM_REGION( 0x28, "eeprom", 0 )
 	ROM_LOAD( "ds2430a.bin", 0x00, 0x28, CRC(25d37d36) SHA1(9d7130328be80c1b9376ac6923300122ee1b9399) BAD_DUMP ) // handcrafted to pass protection check
@@ -2919,11 +2942,14 @@ ROM_START( queenbeesa )
 	ROM_LOAD( "00b0 u21 1v101",         0x080000, 0x040000, CRC(19e31fd7) SHA1(01cf507958b0411d21dd660280f45668d7c5b9d9) )
 	ROM_FILL(                           0x0c0000, 0x040000, 0xff )
 
-	ROM_REGION( 0x200000, "ss9601", 0 )
-	ROM_LOAD( "gfx", 0x000000, 0x200000, NO_DUMP )
+	ROM_REGION( 0x200000, "ss9601", 0 ) // not dumped. Using the ROMs from queenbn, which seem to match
+	ROM_LOAD32_BYTE( "gfx.u25", 0x00000, 0x80000, BAD_DUMP CRC(c1a5269f) SHA1(a99d5ecc404c3b5bbd69f6f6b6aa0d91df5f97b6) )
+	ROM_LOAD32_BYTE( "gfx.u26", 0x00002, 0x80000, BAD_DUMP CRC(11958b79) SHA1(b9e0df7cd31abd081df62df3805d9ad80d69b9f3) )
+	ROM_LOAD32_BYTE( "gfx.u27", 0x00001, 0x80000, BAD_DUMP CRC(56474613) SHA1(c26211d3c1a3e6eea4e097b4a4ea12743559a5ff) )
+	ROM_LOAD32_BYTE( "gfx.u28", 0x00003, 0x80000, BAD_DUMP CRC(860a85cd) SHA1(f54ac488b26b11e37cf990a0804d40a2df5cbb16) )
 
-	ROM_REGION( 0x80000, "ss9x04", 0 )
-	ROM_LOAD( "u9", 0x000000, 0x80000, NO_DUMP )
+	ROM_REGION( 0x80000, "ss9x04", 0 ) // not dumped. Using the ROM from queenbee107u, which seems to match
+	ROM_LOAD( "u9", 0x000000, 0x80000, BAD_DUMP CRC(c7cda990) SHA1(193144fe0c31fc8342bd44aa4899bf15f0bc399d) )
 
 	ROM_REGION( 0x28, "eeprom", 0 )
 	ROM_LOAD( "ds2430a.bin", 0x00, 0x28, CRC(a084e2c9) SHA1(18ba0577ab61d89816b157ee24532c4a3f8d0b6f) BAD_DUMP ) // handcrafted to pass protection check
@@ -3341,7 +3367,7 @@ ROM_END
 
 ***************************************************************************/
 
-void subsino2_state::init_strain()
+void strain_state::init_strain()
 {
 	subsino_decrypt(memregion("program")->base() + 0x8100, crsbingo_bitswaps, crsbingo_xors, 0x7f00);
 }
@@ -3928,7 +3954,7 @@ ROM_END
 GAME( 1997, mtrain,      0,        mtrain,   mtrain,   subsino2_state,       empty_init,    ROT0, "Subsino",                          "Magic Train (Ver. 1.4)",                             0 )  // inside the program ROM says 1997, but on screen shows 1996
 GAME( 1996, mtraina,     mtrain,   mtrain,   mtrain,   subsino2_state,       empty_init,    ROT0, "Subsino",                          "Magic Train (Ver. 1.31)",                            0 )
 
-GAME( 1996, strain,      0,        strain,   strain,   subsino2_state,       init_strain,   ROT0, "Subsino",                          "Super Train (Ver. 1.9)",                             MACHINE_NOT_WORKING )
+GAME( 1996, strain,      0,        strain,   strain,   strain_state,         init_strain,   ROT0, "Subsino",                          "Super Train (Ver. 1.9)",                             MACHINE_NOT_WORKING )
 
 GAME( 1995, tbonusal,    0,        tbonusal, tbonusal, subsino2_state,       empty_init,    ROT0, "Subsino (American Alpha license)", "Treasure Bonus (American Alpha, Ver. 1.6)",          MACHINE_NOT_WORKING )
 
@@ -3966,10 +3992,10 @@ GAME( 2001, queenbee,    0,        humlan,   queenbee, subsino2_state,       emp
 GAME( 2001, queenbee117a,queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino (American Alpha license)", "Queen Bee (Ver. 117)",                               MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
 GAME( 2001, queenbee123a,queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino (American Alpha license)", "Queen Bee (Ver. 123A)",                              MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
 GAME( 2001, queenbee124a,queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino (American Alpha license)", "Queen Bee (Ver. 124A-C2)",                           MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
-GAME( 2001, queenbee107u,queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (USA, Ver. 107)",                          MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS | MACHINE_IMPERFECT_TIMING ) // severe timing issues
-GAME( 2001, queenbeeb,   queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (Brazil, Ver. 202)",                       MACHINE_NOT_WORKING | MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS | MACHINE_IMPERFECT_TIMING ) // severe timing issues, only program ROM available
-GAME( 2001, queenbeei,   queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (Israel, Ver. 100)",                       MACHINE_NOT_WORKING | MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS | MACHINE_IMPERFECT_TIMING ) // severe timing issues, only program ROM available
-GAME( 2001, queenbeesa,  queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (SA-101-HARD)",                            MACHINE_NOT_WORKING | MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS | MACHINE_IMPERFECT_TIMING ) // severe timing issues, only program ROM available
+GAME( 2001, queenbee107u,queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (USA, Ver. 107)",                          MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
+GAME( 2001, queenbeeb,   queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (Brazil, Ver. 202)",                       MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
+GAME( 2001, queenbeei,   queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (Israel, Ver. 100)",                       MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS | MACHINE_IMPERFECT_TIMING ) // severe timing issues, GFX ROM not dumped
+GAME( 2001, queenbeesa,  queenbee, humlan,   queenbee, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee (SA-101-HARD)",                            MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
 
 GAME( 2001, humlan,      queenbee, humlan,   humlan,   subsino2_state,       empty_init,    ROT0, "Subsino (Truemax license)",        "Humlan's Lyckohjul (Sweden, Ver. 402)",              MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
 
@@ -3981,7 +4007,7 @@ GAME( 2002, sportchl,    0,        wildeagl, sportchl, subsino2_meter_state, emp
 
 GAME( 2002, squeenb,     0,        humlan,   humlan,   subsino2_state,       empty_init,    ROT0, "Subsino",                          "Super Queen Bee (Ver. 101)",                         MACHINE_NOT_WORKING | MACHINE_IMPERFECT_TIMING ) // severe timing issues
 
-GAME( 2003, qbeebing,    0,        humlan,   qbeebing, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee Bingo",                                    MACHINE_NOT_WORKING | MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS ) // only program ROM available
+GAME( 2003, qbeebing,    0,        humlan,   qbeebing, subsino2_state,       empty_init,    ROT0, "Subsino",                          "Queen Bee Bingo",                                    MACHINE_NOT_WORKING | MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS ) // sample ROM not dumper
 
 GAME( 200?, treamary,    0,        bishjan,  bishjan,  subsino2_state,       empty_init,    ROT0, "Subsino",                          "Treasure Mary",                                      MACHINE_NOT_WORKING )
 
